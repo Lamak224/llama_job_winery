@@ -1,6 +1,10 @@
 LamaWinery = LamaWinery or {}
-local activeDeliveryBlip = nil
-local activeDeliveryTarget = nil
+local activeOrder = nil
+local orderBlip = nil
+local orderCheckpoint = nil
+local orderDeadlineMs = nil
+local orderLastAttemptMs = 0
+local orderTextShown = false
 
 function LamaWinery.HarvestBush(place)
     local bushCfg = Config.BushTypes[place.subtype]
@@ -117,7 +121,7 @@ function LamaWinery.OpenStationMenu(place)
     end
 
     if #options == 0 then
-        lib.notify({ title = 'Vinařství', description = 'Pro tuto stanici nejsou nastaveny receptury.', type = 'inform' })
+        lib.notify({ title = 'Vinařství', description = 'Pro tuto stanici nejsou nastaveny žádné receptury.', type = 'inform' })
         return
     end
 
@@ -233,77 +237,362 @@ function LamaWinery.OpenShopMenu()
     lib.showContext('winery_shop_menu')
 end
 
-function LamaWinery.OpenSellMenu(isDelivery)
+local function clearDeliveryOrderVisuals()
+    activeOrder = nil
+    orderDeadlineMs = nil
+    orderLastAttemptMs = 0
+    if orderBlip and DoesBlipExist(orderBlip) then
+        RemoveBlip(orderBlip)
+    end
+    orderBlip = nil
+    if orderCheckpoint then
+        pcall(DeleteCheckpoint, orderCheckpoint)
+    end
+    orderCheckpoint = nil
+    if orderTextShown then
+        orderTextShown = false
+        lib.hideTextUI()
+    end
+end
+
+function LamaWinery.OpenSellMenu()
     local options = {}
+    local priceCfg = Config.Price or {}
     for itemName, basePrice in pairs(Config.SellableItems) do
         local def = Config.ItemsDefinition[itemName]
-        local estPrice = math.floor(basePrice * (isDelivery and (Config.DeliveryBonusMultiplier or 1.25) or 1.0))
+        local desc = ('Základ $%d / ks'):format(basePrice)
+        if priceCfg.QualityEnabled ~= false then
+            desc = desc .. (' | kvalita ×%.2f–%.2f'):format(priceCfg.QualityMultiplierMin or 0.4, priceCfg.QualityMultiplierMax or 1.2)
+        end
+        if (priceCfg.VintageBonusPerYear or 0) > 0 then
+            desc = desc .. (' | starší ročník až +%d %%'):format(math.floor((priceCfg.VintageBonusMax or 0) * 100 + 0.5))
+        end
         options[#options + 1] = {
-            title = ('%s (od $%d / ks)'):format(def and def.label or itemName, estPrice),
-            description = isDelivery and 'Bonus za doručenou zakázku' or 'Okamžitý výkup',
+            title = ('%s (základ $%d / ks)'):format(def and def.label or itemName, basePrice),
+            description = desc,
             icon = 'fa-solid fa-dollar-sign',
             onSelect = function()
                 local input = lib.inputDialog(('Prodat: %s'):format(def and def.label or itemName), {
                     { type = 'number', label = 'Množství', default = 1, min = 1, max = 100 }
                 })
                 if not input or not input[1] then return end
-                local ok, msg = lib.callback.await('lama_winery:sellWine', false, itemName, input[1], isDelivery == true)
-                lib.notify({ title = 'Prodej vína', description = msg or '', type = ok and 'success' or 'error' })
-                if ok and isDelivery then
-                    if activeDeliveryBlip and DoesBlipExist(activeDeliveryBlip) then RemoveBlip(activeDeliveryBlip) end
-                    activeDeliveryBlip = nil
-                    activeDeliveryTarget = nil
-                end
+                local ok, msg = lib.callback.await('lama_winery:sellWine', false, itemName, input[1])
+                lib.notify({ title = 'Výkup vína', description = msg or '', type = ok and 'success' or 'error' })
             end
         }
     end
 
     lib.registerContext({
         id = 'winery_sell_menu',
-        title = isDelivery and 'Předání zakázky' or 'Výkup produktů',
+        title = 'Výkup produktů',
         options = options
     })
     lib.showContext('winery_sell_menu')
 end
 
-function LamaWinery.StartDeliveryMission()
-    if activeDeliveryTarget then
-        lib.notify({ title = 'Zakázka', description = 'Už máš aktivní rozvozový bod na mapě.', type = 'inform' })
+function LamaWinery.StartDeliveryOrder()
+    local deliveryCfg = Config.Delivery or {}
+    if deliveryCfg.Enabled == false then
+        lib.notify({ title = 'Rozvoz', description = 'Rozvozové zakázky jsou vypnuté.', type = 'error' })
+        return
+    end
+    if activeOrder then
+        lib.notify({ title = 'Rozvoz', description = 'Už máš aktivní rozvozovou zakázku.', type = 'inform' })
         return
     end
 
-    local pts = Config.DeliveryPoints
-    if not pts or #pts == 0 then return end
-    local target = pts[math.random(1, #pts)]
-    activeDeliveryTarget = target
+    local order, err = lib.callback.await('lama_winery:createDeliveryOrder', false)
+    if not order then
+        lib.notify({ title = 'Rozvoz', description = err or 'Zakázku se nepodařilo vyzvednout.', type = 'error' })
+        return
+    end
 
-    activeDeliveryBlip = AddBlipForCoord(target.x, target.y, target.z)
-    SetBlipSprite(activeDeliveryBlip, 478)
-    SetBlipColour(activeDeliveryBlip, 27)
-    SetBlipRoute(activeDeliveryBlip, true)
+    activeOrder = order
+    orderDeadlineMs = GetGameTimer() + ((tonumber(order.timeLimit) or 600) * 1000)
+    orderLastAttemptMs = 0
+
+    orderBlip = AddBlipForCoord(order.x, order.y, order.z)
+    SetBlipSprite(orderBlip, 478)
+    SetBlipColour(orderBlip, 27)
+    SetBlipRoute(orderBlip, true)
+    SetBlipRouteColour(orderBlip, 27)
     BeginTextCommandSetBlipName('STRING')
     AddTextComponentSubstringPlayerName('Rozvoz vína')
-    EndTextCommandSetBlipName(activeDeliveryBlip)
+    EndTextCommandSetBlipName(orderBlip)
 
-    lib.notify({ title = 'Rozvoz', description = 'Vyraz na označený bod na mapě a předej objednávku.', type = 'success' })
+    orderCheckpoint = CreateCheckpoint(4, order.x, order.y, order.z + 1.0, order.x, order.y, order.z, 2.5, 255, 200, 80, 120, 0)
 
-    CreateThread(function()
-        while activeDeliveryTarget do
-            local sleep = 1000
-            local pCoords = GetEntityCoords(cache.ped)
-            local dist = #(pCoords - vec3(activeDeliveryTarget.x, activeDeliveryTarget.y, activeDeliveryTarget.z))
-            if dist < 12.0 then
-                sleep = 0
-                lib.showTextUI('[E] Odevzdat zakázku vína')
-                if IsControlJustReleased(0, 38) then
-                    lib.hideTextUI()
-                    LamaWinery.OpenSellMenu(true)
-                end
-            else
-                lib.hideTextUI()
-            end
-            Wait(sleep)
-        end
-        lib.hideTextUI()
-    end)
+    lib.notify({
+        title = 'Rozvoz',
+        description = ('Zakázka #%s (%d lahví): nalož bednu do auta přes ox_target a doruč ji na bod na mapě. Limit: %d min.'):format(
+            order.id, order.bottles or 0, math.floor((tonumber(order.timeLimit) or 600) / 60)
+        ),
+        type = 'success'
+    })
 end
+
+function LamaWinery.CancelDeliveryOrder()
+    if not activeOrder then
+        lib.notify({ title = 'Rozvoz', description = 'Nemáš aktivní rozvozovou zakázku.', type = 'inform' })
+        return
+    end
+    local orderId = activeOrder.id
+    local ok, msg = lib.callback.await('lama_winery:cancelDeliveryOrder', false, orderId)
+    clearDeliveryOrderVisuals()
+    lib.notify({
+        title = 'Rozvoz',
+        description = msg or (ok and 'Zakázka byla zrušena.' or 'Zakázku se nepodařilo zrušit.'),
+        type = ok and 'inform' or 'error'
+    })
+end
+
+-- Naložení bedny do vozidla přes ox_target (globální target na vozidla)
+CreateThread(function()
+    if not Config.Delivery or Config.Delivery.Enabled == false then return end
+    exports.ox_target:addGlobalVehicle({
+        {
+            name = 'lama_winery_load_crate',
+            icon = 'fa-solid fa-box',
+            label = 'Naložit bednu vína',
+            distance = 3.0,
+            canInteract = function(entity)
+                return activeOrder ~= nil and not activeOrder.loaded and DoesEntityExist(entity)
+            end,
+            onSelect = function()
+                if not activeOrder or activeOrder.loaded then return end
+                local ok, msg = lib.callback.await('lama_winery:loadDeliveryCrate', false, activeOrder.id)
+                if ok then
+                    activeOrder.loaded = true
+                    lib.notify({ title = 'Rozvoz', description = msg or 'Bedna byla naložena.', type = 'success' })
+                else
+                    lib.notify({ title = 'Rozvoz', description = msg or 'Bednu nejde naložit.', type = 'error' })
+                end
+            end
+        }
+    })
+end)
+
+-- Doručení zakázky: dojezd na bod, vystoupení z auta a serverové ověření
+CreateThread(function()
+    while true do
+        Wait(500)
+        if activeOrder then
+            if orderDeadlineMs and GetGameTimer() > orderDeadlineMs then
+                local orderId = activeOrder.id
+                local ok, msg = lib.callback.await('lama_winery:cancelDeliveryOrder', false, orderId)
+                clearDeliveryOrderVisuals()
+                lib.notify({ title = 'Rozvoz', description = msg or 'Zakázka vypršela.', type = 'error' })
+            elseif activeOrder.loaded then
+                local deliveryCfg = Config.Delivery or {}
+                local pCoords = GetEntityCoords(cache.ped)
+                local dist = #(pCoords - vec3(activeOrder.x, activeOrder.y, activeOrder.z))
+                local limit = (tonumber(deliveryCfg.DeliverDistance) or 5.0)
+                local inVehicle = GetVehiclePedIsIn(cache.ped, false) ~= 0
+
+                if dist <= limit then
+                    if inVehicle and deliveryCfg.RequireExitVehicle ~= false then
+                        if not orderTextShown then
+                            orderTextShown = true
+                            lib.showTextUI('Vystup z vozidla a vylož bednu vína')
+                        end
+                    elseif not inVehicle then
+                        if orderTextShown then
+                            orderTextShown = false
+                            lib.hideTextUI()
+                        end
+                        local now = GetGameTimer()
+                        if now - orderLastAttemptMs >= 2500 then
+                            orderLastAttemptMs = now
+                            local ok, msg = lib.callback.await('lama_winery:completeDelivery', false, activeOrder.id)
+                            if ok then
+                                clearDeliveryOrderVisuals()
+                                lib.notify({ title = 'Rozvoz', description = msg or 'Zakázka doručena.', type = 'success' })
+                            else
+                                lib.notify({ title = 'Rozvoz', description = msg or 'Doručení se nezdařilo.', type = 'error' })
+                            end
+                        end
+                    end
+                elseif orderTextShown then
+                    orderTextShown = false
+                    lib.hideTextUI()
+                end
+            end
+        end
+    end
+end)
+
+function LamaWinery.OpenBottleLabelMenu()
+    local labelCfg = Config.Label or {}
+    if labelCfg.Enabled == false then
+        lib.notify({ title = 'Štítek lahve', description = 'Štítky lahví jsou vypnuté.', type = 'inform' })
+        return
+    end
+
+    local bottles, err = lib.callback.await('lama_winery:getLabelableBottles', false)
+    if not bottles then
+        lib.notify({ title = 'Štítek lahve', description = err or 'Nepodařilo se načíst lahve.', type = 'error' })
+        return
+    end
+    if #bottles == 0 then
+        lib.notify({ title = 'Štítek lahve', description = 'Nemáš žádnou lahev, které by šlo dát štítek.', type = 'inform' })
+        return
+    end
+
+    local options = {}
+    for _, b in ipairs(bottles) do
+        local title = b.custom_label and ('"%s"'):format(b.custom_label) or b.label
+        local desc = ('%s | kvalita %d%% | ročník %s'):format(b.label, b.quality or 0, tostring(b.vintage or '—'))
+        options[#options + 1] = {
+            title = title,
+            description = desc,
+            icon = 'fa-solid fa-tag',
+            onSelect = function()
+                local input = lib.inputDialog('Štítek lahve', {
+                    {
+                        type = 'input',
+                        label = ('Název štítku (max %d znaků, prázdné = odstranit)'):format(tonumber(labelCfg.MaxLength) or 40),
+                        default = b.custom_label or '',
+                        required = false
+                    }
+                })
+                if not input then return end
+                local label = input[1] or ''
+                local ok, msg = lib.callback.await('lama_winery:setBottleLabel', false, b.slot, label)
+                lib.notify({ title = 'Štítek lahve', description = msg or '', type = ok and 'success' or 'error' })
+                if ok then
+                    LamaWinery.OpenBottleLabelMenu()
+                end
+            end
+        }
+    end
+
+    lib.registerContext({
+        id = 'winery_bottle_label_menu',
+        title = 'Štítek lahve',
+        options = options
+    })
+    lib.showContext('winery_bottle_label_menu')
+end
+
+function LamaWinery.OpenBossMembersMenu(members)
+    local options = {}
+    if #members == 0 then
+        options[1] = {
+            title = 'Žádní členové',
+            description = 'V jobu winery zatím nikdo není.',
+            icon = 'fa-solid fa-user-slash',
+            onSelect = function() end
+        }
+    else
+        for _, m in ipairs(members) do
+            options[#options + 1] = {
+                title = ('%s — %s'):format(m.name or m.identifier, m.gradeLabel or tostring(m.grade or 0)),
+                description = m.identifier,
+                icon = 'fa-solid fa-user',
+                onSelect = function() end
+            }
+        end
+    end
+
+    lib.registerContext({
+        id = 'winery_boss_members',
+        title = 'Členové jobu winery',
+        options = options,
+        menu = 'winery_boss_menu'
+    })
+    lib.showContext('winery_boss_members')
+end
+
+function LamaWinery.OpenBossReservationsMenu(reservations)
+    local options = {}
+    if #reservations == 0 then
+        options[1] = {
+            title = 'Žádné rezervace',
+            description = 'Ve všech zracích sudech je prázdno.',
+            icon = 'fa-solid fa-hourglass-empty',
+            onSelect = function() end
+        }
+    else
+        for _, r in ipairs(reservations) do
+            local mins = math.floor((tonumber(r.elapsed) or 0) / 60)
+            options[#options + 1] = {
+                title = ('#%d %s (%dx) — %s'):format(r.id or 0, r.itemLabel or 'Víno', r.amount or 1, r.stageLabel or 'Mladé'),
+                description = ('%s | %s | %d min | kvalita %d%% | hráč: %s'):format(
+                    r.placeLabel or '—', r.variety or '—', mins, r.quality or 0, r.ownerName or '—'
+                ),
+                icon = 'fa-solid fa-hourglass-half',
+                onSelect = function() end
+            }
+        end
+    end
+
+    lib.registerContext({
+        id = 'winery_boss_reservations',
+        title = 'Rezervace sudů',
+        options = options,
+        menu = 'winery_boss_menu'
+    })
+    lib.showContext('winery_boss_reservations')
+end
+
+function LamaWinery.OpenBossMenu()
+    local data, err = lib.callback.await('lama_winery:getBossData', false)
+    if type(data) ~= 'table' then
+        lib.notify({ title = 'Boss menu', description = err or 'Nemáš oprávnění k boss menu.', type = 'error' })
+        return
+    end
+
+    local stats = data.stats or {}
+    local options = {
+        {
+            title = 'Tržby firmy',
+            description = ('Prodejů a rozvozů: %d | Firma: $%d | Hráči: $%d'):format(
+                stats.salesCount or 0, stats.societyTotal or 0, stats.playerTotal or 0
+            ),
+            icon = 'fa-solid fa-chart-line',
+            onSelect = function()
+                lib.alertDialog({
+                    title = 'Tržby firmy',
+                    content = ('Účet: %s\nPočet prodejů a rozvozů: %d\nProdaných kusů / lahví: %d\nPříjem firmy: $%d\nPříjem hráčů: $%d'):format(
+                        data.societyAccount or 'society_winery', stats.salesCount or 0, stats.itemsSold or 0,
+                        stats.societyTotal or 0, stats.playerTotal or 0
+                    ),
+                    centered = false,
+                    cancel = false
+                })
+            end
+        },
+        {
+            title = ('Členové jobu (%d)'):format(#(data.members or {})),
+            description = 'Náhled členů jobu winery a jejich grade',
+            icon = 'fa-solid fa-users',
+            onSelect = function()
+                LamaWinery.OpenBossMembersMenu(data.members or {})
+            end
+        },
+        {
+            title = ('Rezervace sudů (%d)'):format(#(data.reservations or {})),
+            description = 'Obsazené sloty zrání napříč všemi sudy',
+            icon = 'fa-solid fa-hourglass-half',
+            onSelect = function()
+                LamaWinery.OpenBossReservationsMenu(data.reservations or {})
+            end
+        }
+    }
+
+    lib.registerContext({
+        id = 'winery_boss_menu',
+        title = ('Boss menu — %s'):format(data.societyAccount or 'Vinařství'),
+        options = options
+    })
+    lib.showContext('winery_boss_menu')
+end
+
+RegisterCommand((Config.Boss and Config.Boss.Command) or 'wineryboss', function()
+    if not Config.Boss or Config.Boss.Enabled == false then return end
+    if not LamaWinery.CanBoss then
+        lib.notify({ title = 'Boss menu', description = 'Nemáš oprávnění k boss menu.', type = 'error' })
+        return
+    end
+    LamaWinery.OpenBossMenu()
+end, false)
