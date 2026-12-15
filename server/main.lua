@@ -20,6 +20,150 @@ local function isWineryJob(xPlayer)
     return minGrade ~= nil and grade >= minGrade
 end
 
+LamaWineryServer.IsWineryJob = isWineryJob
+
+local function isAdminGroup(xPlayer)
+    if not xPlayer then return false end
+    local group = xPlayer.getGroup and xPlayer.getGroup() or 'user'
+    for _, allowed in ipairs(Config.PlacerAdminGroups or {}) do
+        if group == allowed then return true end
+    end
+    if Config.Boss and Config.Boss.AdminGroups then
+        for _, allowed in ipairs(Config.Boss.AdminGroups) do
+            if group == allowed then return true end
+        end
+    end
+    return false
+end
+
+function LamaWineryServer.CanUseBoss(xPlayer)
+    if not xPlayer then return false end
+    if not Config.Boss or Config.Boss.Enabled == false then return false end
+    if isAdminGroup(xPlayer) then return true end
+    local jobName, grade = getPlayerJobInfo(xPlayer)
+    if Config.WineryJobs[jobName] == nil then return false end
+    return grade >= (tonumber(Config.Boss.MinGrade) or 0)
+end
+
+local function formatBonusPercent(mult)
+    local pct = math.floor(((tonumber(mult) or 1.0) - 1.0) * 100 + 0.5)
+    if pct > 0 then return ('+%d %%'):format(pct) end
+    if pct < 0 then return ('%d %%'):format(pct) end
+    return '0 %'
+end
+
+-- Aktuální sezónní a počasový bonus ke sklizni (počítá server, klient ho nemůže podvrhnout)
+local function getHarvestInfo()
+    local seasonCfg = Config.Season or {}
+    local harvestCfg = Config.Harvest or {}
+    local info = {
+        seasonKey = nil,
+        seasonLabel = 'Bez sezóny',
+        seasonMultiplier = 1.0,
+        weatherKey = nil,
+        weatherLabel = nil,
+        weatherMultiplier = 1.0,
+        multiplier = 1.0,
+        qualityChance = 0,
+        text = 'Bez bonusu'
+    }
+
+    if seasonCfg.Enabled ~= false then
+        local month = tonumber(os.date('*t').month) or 1
+        local seasonKey = nil
+        for key, months in pairs(seasonCfg.Months or {}) do
+            for _, m in ipairs(months) do
+                if tonumber(m) == month then
+                    seasonKey = key
+                    break
+                end
+            end
+            if seasonKey then break end
+        end
+        if seasonKey then
+            local bonus = (harvestCfg.SeasonBonus or {})[seasonKey] or {}
+            info.seasonKey = seasonKey
+            info.seasonLabel = (seasonCfg.Labels or {})[seasonKey] or seasonKey
+            info.seasonMultiplier = tonumber(bonus.multiplier) or 1.0
+            info.qualityChance = tonumber(bonus.qualityChance) or 0
+        end
+    end
+
+    if seasonCfg.UseGlobalWeather then
+        local weather = GlobalState.weather
+        if type(weather) == 'string' and weather ~= '' then
+            local key = weather:upper()
+            local wb = (harvestCfg.WeatherBonus or {})[key]
+            if wb then
+                info.weatherKey = key
+                info.weatherLabel = wb.label or key
+                info.weatherMultiplier = tonumber(wb.multiplier) or 1.0
+            end
+        end
+    end
+
+    info.multiplier = info.seasonMultiplier * info.weatherMultiplier
+    local parts = {}
+    if info.seasonKey then
+        parts[#parts + 1] = ('%s %s'):format(info.seasonLabel, formatBonusPercent(info.seasonMultiplier))
+    end
+    if info.weatherLabel and info.weatherMultiplier ~= 1.0 then
+        parts[#parts + 1] = ('%s %s'):format(info.weatherLabel, formatBonusPercent(info.weatherMultiplier))
+    end
+    if #parts > 0 then
+        info.text = table.concat(parts, ' | ')
+    end
+    return info
+end
+
+LamaWineryServer.GetHarvestInfo = getHarvestInfo
+
+local function buildPriceInfoString(quality, vintage, stageMult, stageLabel)
+    local parts = {}
+    if Config.Price and Config.Price.QualityEnabled ~= false then
+        parts[#parts + 1] = ('kvalita ×%.2f'):format(Config.GetQualityPriceMultiplier(quality))
+    end
+    if stageMult and stageMult ~= 1.0 then
+        parts[#parts + 1] = ('%s ×%.2f'):format(stageLabel or 'zrání', stageMult)
+    end
+    local vintageBonus = Config.GetVintagePriceBonus(vintage)
+    if vintageBonus > 0 then
+        parts[#parts + 1] = ('ročník +%d %%'):format(math.floor(vintageBonus * 100 + 0.5))
+    end
+    if #parts == 0 then return '' end
+    return 'Cena: ' .. table.concat(parts, ', ')
+end
+
+local function getSlotUnitPrice(baseUnitPrice, baseMultiplier, slot)
+    local meta = (slot and slot.metadata) or {}
+    local qualityMult = Config.GetQualityPriceMultiplier(meta.quality)
+    local vintageBonus = Config.GetVintagePriceBonus(meta.vintage)
+    local stageMult = 1.0
+    local stageKey = meta.aging_stage
+    if stageKey then
+        for _, st in ipairs(Config.Aging.Stages) do
+            if st.label == stageKey or st.key == stageKey then
+                stageMult = st.priceMultiplier or 1.0
+                break
+            end
+        end
+    end
+    local unitPrice = baseUnitPrice * baseMultiplier * stageMult * qualityMult * (1.0 + vintageBonus)
+    return unitPrice, qualityMult, stageMult, vintageBonus
+end
+
+local function recordSale(identifier, playerName, saleType, itemName, customLabel, amount, playerEarned, societyEarned)
+    local ok, err = pcall(MySQL.insert.await,
+        'INSERT INTO lama_winery_sales (identifier, player_name, sale_type, item_name, custom_label, amount, player_earned, society_earned) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        { identifier, playerName, saleType, itemName, customLabel, amount, playerEarned, societyEarned }
+    )
+    if not ok then
+        print(('[llama_winery] Nepodařilo se zapsat prodej do statistiky: %s'):format(tostring(err)))
+    end
+end
+
+LamaWineryServer.RecordSale = recordSale
+
 function LamaWineryServer.CanUsePlacer(xPlayer)
     if not xPlayer then return false end
 
@@ -139,7 +283,8 @@ local function syncPlayerPermissions(playerId)
     if not xPlayer then return end
     TriggerClientEvent('lama_winery:syncPermissions', playerId, {
         canPlace = LamaWineryServer.CanUsePlacer(xPlayer),
-        isWinery = isWineryJob(xPlayer)
+        isWinery = isWineryJob(xPlayer),
+        canBoss = LamaWineryServer.CanUseBoss(xPlayer)
     })
 end
 
@@ -185,6 +330,8 @@ local function findPlace(placeId, placeType)
     end
     return nil
 end
+
+LamaWineryServer.FindPlace = findPlace
 
 local function isPlayerNearPlace(source, place, maxDist)
     if not place or not place.coords then return false end
@@ -294,6 +441,8 @@ lib.callback.register('lama_winery:getInitialData', function(source)
         stationStates = statusMap,
         canPlace = LamaWineryServer.CanUsePlacer(xPlayer),
         isWinery = isWineryJob(xPlayer),
+        canBoss = LamaWineryServer.CanUseBoss(xPlayer),
+        harvest = getHarvestInfo(),
         serverTime = os.time()
     }
 end)
@@ -544,14 +693,20 @@ lib.callback.register('lama_winery:harvestBush', function(source, placeId)
     local newReadyAt = now + (bushCfg.cooldown or 180)
     LamaWineryServer.BushCooldowns[place.id] = newReadyAt
 
+    local harvestInfo = getHarvestInfo()
     local hasShears = (exports.ox_inventory:GetItemCount(source, 'pruning_shears') or 0) > 0
-    local amount = math.random(bushCfg.baseMin, bushCfg.baseMax)
+    local baseAmount = math.random(bushCfg.baseMin, bushCfg.baseMax)
     if hasShears then
-        amount = amount + math.random(bushCfg.shearsBonusMin or 1, bushCfg.shearsBonusMax or 2)
+        baseAmount = baseAmount + math.random(bushCfg.shearsBonusMin or 1, bushCfg.shearsBonusMax or 2)
     end
+    local amount = math.max(1, math.floor(baseAmount * harvestInfo.multiplier + 0.5))
 
     local qMin, qMax = bushCfg.qualityRange[1], bushCfg.qualityRange[2]
     local quality = math.random(qMin, qMax)
+    if harvestInfo.qualityChance > 0 and math.random(1, 100) <= harvestInfo.qualityChance then
+        local highMin = math.floor((qMin + qMax) / 2)
+        quality = math.max(quality, math.random(highMin, qMax))
+    end
 
     local metadata = {
         variety = bushCfg.variety,
@@ -663,15 +818,21 @@ lib.callback.register('lama_winery:craftRecipe', function(source, placeId, recip
     end
     local vintage = os.date('%Y')
 
+    local description = ('Ročník %s | Odrůda: %s | Kvalita: %d%% | Stanice: %s | Vinař: %s'):format(
+        vintage, variety, quality, statusBefore.statusLabel, xPlayer.getName()
+    )
+    local priceInfo = buildPriceInfoString(quality, vintage)
+    if priceInfo ~= '' then
+        description = description .. ' | ' .. priceInfo
+    end
+
     local metadata = {
         variety = variety,
         quality = quality,
         vintage = vintage,
         winemaker = xPlayer.getName(),
         station_condition = statusBefore.statusLabel,
-        description = ('Ročník %s | Odrůda: %s | Kvalita: %d%% | Stanice: %s | Vinař: %s'):format(
-            vintage, variety, quality, statusBefore.statusLabel, xPlayer.getName()
-        )
+        description = description
     }
 
     local ok = exports.ox_inventory:AddItem(source, outItem, outAmount, metadata)
@@ -716,6 +877,8 @@ local function computeAgingStage(startedAt, now)
     end
     return chosen, elapsed, spoiled
 end
+
+LamaWineryServer.ComputeAgingStage = computeAgingStage
 
 local function buildPlaceAgingSummary(placeId, now)
     placeId = tonumber(placeId)
@@ -908,16 +1071,23 @@ lib.callback.register('lama_winery:collectAgingBatch', function(source, batchId)
         return true, 'Várka ležela příliš dlouho a zkvasila v ocet.'
     end
 
+    local vintage = os.date('%Y')
+    local description = ('Stupeň: %s (%d min) | Odrůda: %s | Kvalita: %d%% | Vinař: %s'):format(
+        stage.label, minutes, row.variety, finalQuality, row.owner_name
+    )
+    local priceInfo = buildPriceInfoString(finalQuality, vintage, stage.priceMultiplier or 1.0, 'zrání')
+    if priceInfo ~= '' then
+        description = description .. ' | ' .. priceInfo
+    end
+
     local metadata = {
         variety = row.variety,
         aging_stage = stage.label,
         aging_minutes = minutes,
         quality = finalQuality,
-        vintage = os.date('%Y'),
+        vintage = vintage,
         winemaker = row.owner_name,
-        description = ('Stupeň: %s (%d min) | Odrůda: %s | Kvalita: %d%% | Vinař: %s'):format(
-            stage.label, minutes, row.variety, finalQuality, row.owner_name
-        )
+        description = description
     }
 
     local added = exports.ox_inventory:AddItem(source, row.output_item, tonumber(row.amount) or 1, metadata)
@@ -967,7 +1137,7 @@ lib.callback.register('lama_winery:buySupply', function(source, itemName, amount
     return true, ('Zakoupil jsi %dx %s za $%d.'):format(amount, shopItem.label, totalPrice)
 end)
 
-lib.callback.register('lama_winery:sellWine', function(source, itemName, amount, isDelivery)
+lib.callback.register('lama_winery:sellWine', function(source, itemName, amount)
     local xPlayer = ESX.GetPlayerFromId(source)
     if not xPlayer then return false, 'Hráč nenalezen.' end
 
@@ -980,14 +1150,15 @@ lib.callback.register('lama_winery:sellWine', function(source, itemName, amount,
     local slots = exports.ox_inventory:GetSlotsWithItem(source, itemName) or {}
     local totalAvailable = 0
     for _, s in ipairs(slots) do
-        totalAvailable = totalAvailable + (s.count or 0)
+        totalAvailable = totalAvailable + (tonumber(s.count) or 0)
     end
 
     if totalAvailable < amount then
         return false, 'Nemáš dostatek kusů v inventáři.'
     end
 
-    local multiplier = isDelivery and (Config.DeliveryBonusMultiplier or 1.25) or 1.0
+    -- Rychlý výkup bez bonusu za rozvoz; hráč s jobem vinaře má +10 %
+    local multiplier = 1.0
     if isWineryJob(xPlayer) then
         multiplier = multiplier + 0.10
     end
@@ -999,6 +1170,9 @@ lib.callback.register('lama_winery:sellWine', function(source, itemName, amount,
     local remaining = amount
     local totalRemoved = 0
     local totalEarned = 0
+    local sumQualityMult, sumStageMult, sumVintageBonus = 0, 0, 0
+    local customLabels = {}
+    local seenLabels = {}
 
     for _, s in ipairs(slots) do
         if remaining <= 0 then break end
@@ -1006,19 +1180,19 @@ lib.callback.register('lama_winery:sellWine', function(source, itemName, amount,
         if take > 0 and s.slot then
             -- Odebere přesně tento slot, aby cena odpovídala skutečně odebraným kusům
             if exports.ox_inventory:RemoveItem(source, itemName, take, nil, s.slot) then
-                local stageMult = 1.0
-                local stageKey = s.metadata and s.metadata.aging_stage
-                if stageKey then
-                    for _, st in ipairs(Config.Aging.Stages) do
-                        if st.label == stageKey or st.key == stageKey then
-                            stageMult = st.priceMultiplier or 1.0
-                            break
-                        end
-                    end
-                end
-                totalEarned = totalEarned + math.floor(baseUnitPrice * multiplier * stageMult * take)
+                local unitPrice, qualityMult, stageMult, vintageBonus = getSlotUnitPrice(baseUnitPrice, multiplier, s)
+                totalEarned = totalEarned + math.floor(unitPrice * take)
                 totalRemoved = totalRemoved + take
                 remaining = remaining - take
+                sumQualityMult = sumQualityMult + qualityMult * take
+                sumStageMult = sumStageMult + stageMult * take
+                sumVintageBonus = sumVintageBonus + vintageBonus * take
+                local meta = s.metadata or {}
+                local lbl = meta.custom_label
+                if type(lbl) == 'string' and lbl ~= '' and not seenLabels[lbl] then
+                    seenLabels[lbl] = true
+                    customLabels[#customLabels + 1] = lbl
+                end
             end
         end
     end
@@ -1026,6 +1200,25 @@ lib.callback.register('lama_winery:sellWine', function(source, itemName, amount,
     if totalRemoved <= 0 then
         return false, 'Nepodařilo se odebrat položky.'
     end
+
+    local avgQualityMult = sumQualityMult / totalRemoved
+    local avgStageMult = sumStageMult / totalRemoved
+    local avgVintageBonus = sumVintageBonus / totalRemoved
+    local breakdownParts = {}
+    if Config.Price and Config.Price.QualityEnabled ~= false then
+        breakdownParts[#breakdownParts + 1] = ('kvalita ×%.2f'):format(avgQualityMult)
+    end
+    if avgStageMult ~= 1.0 then
+        breakdownParts[#breakdownParts + 1] = ('zrání ×%.2f'):format(avgStageMult)
+    end
+    if avgVintageBonus > 0.0001 then
+        breakdownParts[#breakdownParts + 1] = ('ročník +%.0f %%'):format(avgVintageBonus * 100)
+    end
+    if multiplier > 1.0 then
+        breakdownParts[#breakdownParts + 1] = ('job +%d %%'):format(math.floor((multiplier - 1.0) * 100 + 0.5))
+    end
+    local breakdown = #breakdownParts > 0 and table.concat(breakdownParts, ', ') or 'základní cena'
+    local labelsText = #customLabels > 0 and table.concat(customLabels, ', ') or nil
 
     local societyCut = 0
     if Config.Society.Enabled and Config.Society.SocietyCutPercent > 0 then
@@ -1040,15 +1233,21 @@ lib.callback.register('lama_winery:sellWine', function(source, itemName, amount,
     local playerCut = math.max(0, totalEarned - societyCut)
     xPlayer.addMoney(playerCut)
 
+    recordSale(xPlayer.getIdentifier(), xPlayer.getName(), 'sale', itemName, labelsText, totalRemoved, playerCut, societyCut)
+
     local def = Config.ItemsDefinition[itemName]
+    local labelText = labelsText and (' | štítek: %s'):format(labelsText) or ''
     LamaWineryServer.SendWebhook(
         'Sales',
-        isDelivery and 'Rozvoz zakázky vinařství' or 'Výkup vína',
-        ('**%s** prodal %dx **%s** za **$%d** (firma: $%d).'):format(
-            xPlayer.getName(), totalRemoved, def and def.label or itemName, playerCut, societyCut
+        'Výkup vína',
+        ('**%s** prodal %dx **%s** za **$%d** (firma: $%d | %s%s).'):format(
+            xPlayer.getName(), totalRemoved, def and def.label or itemName, playerCut, societyCut, breakdown, labelText
         ),
         3447003
     )
 
-    return true, ('Prodal jsi %dx %s za $%d.'):format(totalRemoved, def and def.label or itemName, playerCut)
+    return true, ('Prodal jsi %dx %s za $%d (%s).%s'):format(
+        totalRemoved, def and def.label or itemName, playerCut, breakdown,
+        labelsText and (' Štítek: %s.'):format(labelsText) or ''
+    )
 end)
