@@ -130,9 +130,9 @@ function LamaWinery.OpenStationMenu(place)
 end
 
 function LamaWinery.ExecuteRecipe(place, recipe)
-    local skillSuccess = true
     if recipe.skillcheck then
-        skillSuccess = lib.skillCheck({ 'easy', 'medium' }, { 'e' })
+        -- Skillcheck je jen ukázka pro hráče; o úspěchu rozhoduje server
+        lib.skillCheck({ 'easy', 'medium' }, { 'e' })
     end
 
     local done = lib.progressCircle({
@@ -153,7 +153,7 @@ function LamaWinery.ExecuteRecipe(place, recipe)
         return
     end
 
-    local ok, msg = lib.callback.await('lama_winery:craftRecipe', false, place.id, recipe.id, skillSuccess)
+    local ok, msg = lib.callback.await('lama_winery:craftRecipe', false, place.id, recipe.id)
     lib.notify({
         title = 'Vinařství',
         description = msg or (ok and 'Dokončeno.' or 'Výroba se nezdařila.'),
