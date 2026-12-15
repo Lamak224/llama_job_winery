@@ -83,7 +83,22 @@ Config.DeliveryPoints = {
     vec4(-562.10, 286.40, 82.18, 175.0),
     vec4(1984.20, 3052.90, 47.22, 240.0)
 }
-Config.DeliveryBonusMultiplier = 1.25
+
+-- Skutečný rozvoz zakázek (bedna wine_crate s metadaty zakázky + ox_target na vozidlo)
+Config.Delivery = {
+    Enabled = true,
+    CrateItem = 'wine_crate',
+    RequireJob = false,            -- true = zakázku smí vzít jen hráč s jobem z Config.WineryJobs
+    MinBottles = 2,                -- minimální počet lahví v zakázce
+    MaxBottles = 6,                -- maximální počet lahví v zakázce
+    RewardBase = 250,              -- základní odměna za doručení ($)
+    RewardPerBottle = 60,          -- odměna za každou lahev v zakázce ($)
+    BonusMultiplier = 1.25,        -- bonusový násobek odměny za doručenou zakázku
+    TimeLimitSeconds = 600,        -- časový limit na doručení (s)
+    DeliverDistance = 5.0,         -- max. vzdálenost od bodu doručení (m)
+    RequireLoadCrate = true,       -- musí hráč nejdřív naložit bednu do auta přes ox_target
+    RequireExitVehicle = true      -- musí u bodu doručení vystoupit z vozidla
+}
 
 Config.BushProps = {
     { label = 'Réva / Třtina (varianta 1)', model = 'prop_plant_cane_01a' },
@@ -221,6 +236,82 @@ Config.SellableItems = {
     wine_pomace_spirit = 950
 }
 
+-- Cena podle kvality a ročníku
+-- Kvalita: neutrál při QualityNeutral (x1.0), lineárně k Min při kvalitě 0 % a k Max při kvalitě 100 %.
+-- Výchozí hodnoty: kvalita 100 % = +20 %, kvalita 50 % = -20 %, kvalita 75 % = neutrál.
+Config.Price = {
+    QualityEnabled = true,
+    QualityNeutral = 75,          -- kvalita, při které je násobek ceny 1.0
+    QualityMultiplierMin = 0.40,  -- násobek ceny při kvalitě 0 %
+    QualityMultiplierMax = 1.20,  -- násobek ceny při kvalitě 100 %
+    VintageBonusPerYear = 0.03,   -- +3 % za každý rok stáří ročníku
+    VintageBonusMax = 0.15        -- strop bonusu za starší ročník (+15 %)
+}
+
+-- Vlastní štítek lahve (ukládá se do metadat custom_label a label)
+Config.Label = {
+    Enabled = true,
+    MaxLength = 40,               -- max. počet znaků štítku
+    ForbiddenPattern = '[%c<>{}|\\%[%]]', -- zakázané znaky ve štítku
+    Items = {                     -- předměty (lahve), které smí dostat štítek
+        wine_table = true,
+        wine_burcak = true,
+        wine_fruit = true,
+        wine_archive = true,
+        wine_pomace_spirit = true
+    }
+}
+
+-- Boss menu firmy society_winery
+Config.Boss = {
+    Enabled = true,
+    MinGrade = 0,                 -- min. grade jobu winery pro boss menu (0 = každý s jobem; nastav vyšší, pokud máš v jobu více úrovní)
+    AdminGroups = { 'admin', 'superadmin', 'mod', 'owner', '_dev' },
+    Command = 'wineryboss'        -- příkaz pro otevření boss menu
+}
+
+-- Roční období (počítá se ze skutečného měsíce na serveru, nelze podvrhnout klientem)
+Config.Season = {
+    Enabled = true,
+    Months = {
+        spring = { 3, 4, 5 },
+        summer = { 6, 7, 8 },
+        autumn = { 9, 10, 11 },
+        winter = { 12, 1, 2 }
+    },
+    Labels = {
+        spring = 'Jaro',
+        summer = 'Léto',
+        autumn = 'Podzim',
+        winter = 'Zima'
+    },
+    UseGlobalWeather = true       -- čte GlobalState.weather (např. od weathersync); když chybí, použije se jen sezóna
+}
+
+-- Bonusy ke sklizni (množství hroznů a šance na kvalitnější hrozny)
+Config.Harvest = {
+    SeasonBonus = {
+        spring = { multiplier = 1.05, qualityChance = 10 },
+        summer = { multiplier = 1.10, qualityChance = 15 },
+        autumn = { multiplier = 1.15, qualityChance = 20 },
+        winter = { multiplier = 0.85, qualityChance = 0 }
+    },
+    -- Bonus podle počasí (GlobalState.weather), klíč je název počasí velkými písmeny
+    WeatherBonus = {
+        ['EXTRASUNNY'] = { label = 'Jasno', multiplier = 1.05 },
+        ['CLEAR'] = { label = 'Jasno', multiplier = 1.05 },
+        ['CLOUDS'] = { label = 'Zataženo', multiplier = 0.95 },
+        ['OVERCAST'] = { label = 'Zataženo', multiplier = 0.95 },
+        ['RAIN'] = { label = 'Déšť', multiplier = 1.10 },
+        ['THUNDER'] = { label = 'Bouřka', multiplier = 0.90 },
+        ['FOGGY'] = { label = 'Mlha', multiplier = 0.90 },
+        ['SMOG'] = { label = 'Kouřmo', multiplier = 0.95 },
+        ['SNOW'] = { label = 'Sníh', multiplier = 0.80 },
+        ['SNOWLIGHT'] = { label = 'Sníh', multiplier = 0.85 },
+        ['XMAS'] = { label = 'Zima', multiplier = 0.85 }
+    }
+}
+
 Config.ItemsDefinition = {
     ['grape_portugal'] = { label = 'Hrozny: Modrý Portugal', weight = 200, stack = true, close = true, description = 'Červená odrůda vinné révy vhodná k lisování.' },
     ['grape_riesling'] = { label = 'Hrozny: Ryzlink', weight = 200, stack = true, close = true, description = 'Kvalitní bílá odrůda vinné révy.' },
@@ -247,3 +338,39 @@ Config.Webhooks = {
     Aging = '',      -- vkládání do zracího sudu
     Sales = ''       -- prodej a rozvoz vína
 }
+-- ============================================================================
+-- Sdílené pomocné funkce pro výpočet ceny (používá server i klient)
+-- ============================================================================
+
+-- Násobek ceny podle kvality (0–100). Neutrál = QualityNeutral (x1.0).
+function Config.GetQualityPriceMultiplier(quality)
+    local priceCfg = Config.Price
+    if not priceCfg or priceCfg.QualityEnabled == false then return 1.0 end
+    local q = tonumber(quality)
+    if not q then return 1.0 end
+    q = math.max(0, math.min(100, q))
+    local neutral = tonumber(priceCfg.QualityNeutral) or 75
+    local minMult = tonumber(priceCfg.QualityMultiplierMin) or 0.40
+    local maxMult = tonumber(priceCfg.QualityMultiplierMax) or 1.20
+    if q >= neutral then
+        local span = math.max(1, 100 - neutral)
+        return 1.0 + (maxMult - 1.0) * ((q - neutral) / span)
+    end
+    local span = math.max(1, neutral)
+    return 1.0 - (1.0 - minMult) * ((neutral - q) / span)
+end
+
+-- Bonus k ceně podle stáří ročníku (0 až VintageBonusMax), os.date je serverový čas
+function Config.GetVintagePriceBonus(vintage)
+    local priceCfg = Config.Price
+    if not priceCfg then return 0 end
+    local perYear = tonumber(priceCfg.VintageBonusPerYear) or 0
+    if perYear <= 0 then return 0 end
+    local year = tonumber(vintage)
+    if not year then return 0 end
+    local currentYear = tonumber(os.date('%Y')) or year
+    local age = currentYear - year
+    if age <= 0 then return 0 end
+    local maxBonus = tonumber(priceCfg.VintageBonusMax) or 0.15
+    return math.min(maxBonus, age * perYear)
+end

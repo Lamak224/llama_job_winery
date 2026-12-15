@@ -54,3 +54,22 @@ CREATE TABLE IF NOT EXISTS `lama_winery_station_state` (
     `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`place_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================================================
+-- Statistika prodejů a rozvozů pro boss menu firmy (lama_winery_sales)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS `lama_winery_sales` (
+    `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `identifier` VARCHAR(64) NOT NULL,             -- identifier hráče, který prodal / doručil
+    `player_name` VARCHAR(128) NOT NULL,           -- jméno hráče v době prodeje
+    `sale_type` VARCHAR(32) NOT NULL DEFAULT 'sale', -- 'sale' = rychlý výkup, 'delivery' = rozvoz zakázky
+    `item_name` VARCHAR(64) DEFAULT NULL,          -- název prodávaného předmětu (u rozvozu NULL)
+    `custom_label` VARCHAR(128) DEFAULT NULL,      -- vlastní štítek lahví (pokud byl nastavený)
+    `amount` INT NOT NULL DEFAULT 0,               -- počet prodaných kusů / lahví
+    `player_earned` INT NOT NULL DEFAULT 0,        -- kolik dostal hráč ($)
+    `society_earned` INT NOT NULL DEFAULT 0,       -- kolik šlo na účet firmy ($)
+    `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_sale_type` (`sale_type`),
+    KEY `idx_created_at` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
