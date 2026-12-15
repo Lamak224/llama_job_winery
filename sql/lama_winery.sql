@@ -31,3 +31,26 @@ CREATE TABLE IF NOT EXISTS `lama_winery_aging` (
     KEY `idx_place_collected` (`place_id`, `collected`),
     KEY `idx_owner` (`owner_identifier`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================================================
+-- Job vinaře 'winery' (ESX tabulka jobs) – INSERT IGNORE, lze pouštět opakovaně
+-- ============================================================================
+INSERT IGNORE INTO `jobs` (`name`, `label`, `whitelisted`) VALUES ('winery', 'Vinař', 0);
+
+-- ============================================================================
+-- Firemní účet 'society_winery' (ESX addon_account + addon_account_data)
+-- ============================================================================
+INSERT IGNORE INTO `addon_account` (`name`, `label`, `shared`) VALUES ('society_winery', 'Vinařství', 1);
+
+INSERT IGNORE INTO `addon_account_data` (`account_name`, `money`, `owner`) VALUES ('society_winery', 0, NULL);
+
+-- ============================================================================
+-- Perzistence stavu stanic (špína 0–100 a zničení) – přežije restart resource
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS `lama_winery_station_state` (
+    `place_id` INT UNSIGNED NOT NULL,          -- ID stanice z lama_winery_places.id
+    `dirt` INT NOT NULL DEFAULT 0,             -- špína 0–100
+    `broken` TINYINT(1) NOT NULL DEFAULT 0,    -- 1 = stanice je zničená
+    `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`place_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -2,8 +2,11 @@ Config = {}
 
 Config.Debug = false
 Config.WineryJobs = {
-    ['taxi'] = 0,
+    ['winery'] = 0,
 }
+
+-- Maximální vzdálenost (v metrech) mezi hráčem a rostlinou/stanicí pro serverové callbacky
+Config.MaxInteractDistance = 4.0
 
 Config.Society = {
     Enabled = true,
@@ -45,6 +48,12 @@ Config.StationWear = {
     RepairTime = 8000,
     RepairCost = 350,              -- cena opravy zničené stanice
     RepairRequiredItem = nil       -- např. 'wine_crate' nebo nil pro platbu v hotovosti/firmě
+}
+
+-- Serverové vyhodnocení skillchecku u výroby (výsledek skillchecku z klienta se nepoužívá)
+Config.CraftSkillcheck = {
+    Enabled = true,
+    SuccessChance = 75 -- procentuální šance na úspěch skillchecku
 }
 
 Config.MainBlip = {
@@ -233,8 +242,8 @@ Config.ItemsDefinition = {
 
 Config.Webhooks = {
     Enabled = false,
-    Placer = '',
-    Production = '',
-    Aging = '',
-    Sales = ''
+    Placer = '',     -- umisťování a mazání objektů (wineplacer / delwineplace)
+    Production = '', -- výroba ve stanicích
+    Aging = '',      -- vkládání do zracího sudu
+    Sales = ''       -- prodej a rozvoz vína
 }
