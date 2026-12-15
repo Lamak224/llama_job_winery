@@ -5,7 +5,7 @@ lua54 'yes'
 
 author 'Lama224'
 description 'Job vinaře pro ESX + ox_lib + ox_target + ox_inventory + oxmysql (aim placement + NUI info)'
-version '1.1.0'
+version '1.2.0'
 
 ui_page 'html/index.html'
 
