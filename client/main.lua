@@ -6,6 +6,7 @@ LamaWinery.BushCooldowns = {}
 LamaWinery.StationStates = {}
 LamaWinery.CanPlace = false
 LamaWinery.IsWinery = false
+LamaWinery.CanBoss = false
 
 local hudVisible = false
 
@@ -158,6 +159,17 @@ function LamaWinery.RegisterPlace(place)
                 LamaWinery.RepairStation(place)
             end
         }
+        if place.subtype == 'bottle' and Config.Label and Config.Label.Enabled ~= false then
+            options[#options + 1] = {
+                name = ('label_station_%d'):format(place.id),
+                icon = 'fa-solid fa-tag',
+                label = 'Pojmenovat lahev (štítek)',
+                distance = 2.5,
+                onSelect = function()
+                    LamaWinery.OpenBottleLabelMenu()
+                end
+            }
+        end
     end
 
     if LamaWinery.CanPlace then
@@ -240,6 +252,7 @@ CreateThread(function()
     local cachedServerTime = 0
     local cachedPlaceId = nil
     local cachedExtra = nil
+    local cachedHarvest = nil
     local lastDataRefresh = 0
 
     while true do
@@ -278,6 +291,9 @@ CreateThread(function()
             cachedPlaceId = bestPlace.id
             lastDataRefresh = nowMs
             cachedServerTime = lib.callback.await('lama_winery:getServerTime', false) or 0
+            if bestPlace.place_type == 'bush' then
+                cachedHarvest = lib.callback.await('lama_winery:getHarvestInfo', false)
+            end
             if bestPlace.place_type == 'station' and bestPlace.subtype == 'aging' then
                 cachedExtra = lib.callback.await('lama_winery:getStationHudInfo', false, bestPlace.id)
             else
@@ -310,6 +326,11 @@ CreateThread(function()
                 rows = {
                     { label = 'Druh / Odrůda', value = bushCfg.variety or bestPlace.subtype },
                     { label = 'Kvalita', value = ('%d%% – %d%%'):format(qRange[1], qRange[2]) },
+                    {
+                        label = 'Sezóna',
+                        value = cachedHarvest and cachedHarvest.text or 'Bez bonusu',
+                        statusClass = (cachedHarvest and (tonumber(cachedHarvest.multiplier) or 1.0) >= 1.0) and 'status-ready' or 'status-dirty'
+                    },
                     {
                         label = 'Stav',
                         value = onCooldown and ('Cooldown (%s)'):format(formatRemaining(readyAt - cachedServerTime)) or 'Připraven ke sklizni',
@@ -394,9 +415,29 @@ CreateThread(function()
             {
                 name = 'winery_vendor_delivery',
                 icon = 'fa-solid fa-truck',
-                label = 'Přijmout rozvozovou zakázku',
+                label = 'Vyzvednout rozvozovou zakázku',
                 onSelect = function()
-                    LamaWinery.StartDeliveryMission()
+                    LamaWinery.StartDeliveryOrder()
+                end
+            },
+            {
+                name = 'winery_vendor_cancel_delivery',
+                icon = 'fa-solid fa-xmark',
+                label = 'Zrušit rozvozovou zakázku',
+                onSelect = function()
+                    LamaWinery.CancelDeliveryOrder()
+                end
+            },
+            {
+                name = 'winery_vendor_boss',
+                icon = 'fa-solid fa-briefcase',
+                label = 'Boss menu vinařství',
+                onSelect = function()
+                    if not LamaWinery.CanBoss then
+                        lib.notify({ title = 'Boss menu', description = 'Nemáš oprávnění k boss menu.', type = 'error' })
+                        return
+                    end
+                    LamaWinery.OpenBossMenu()
                 end
             }
         })
@@ -406,6 +447,7 @@ CreateThread(function()
     if data then
         LamaWinery.CanPlace = data.canPlace == true
         LamaWinery.IsWinery = data.isWinery == true
+        LamaWinery.CanBoss = data.canBoss == true
         LamaWinery.BushCooldowns = data.bushCooldowns or {}
         LamaWinery.StationStates = data.stationStates or {}
         LamaWinery.Places = {}
@@ -421,6 +463,7 @@ RegisterNetEvent('lama_winery:syncPermissions', function(perms)
     local prevCanPlace = LamaWinery.CanPlace
     LamaWinery.CanPlace = perms.canPlace == true
     LamaWinery.IsWinery = perms.isWinery == true
+    LamaWinery.CanBoss = perms.canBoss == true
 
     if prevCanPlace ~= LamaWinery.CanPlace then
         LamaWinery.RebuildAllPlaces()
