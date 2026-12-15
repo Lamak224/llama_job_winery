@@ -1,9 +1,14 @@
 LamaWineryServer = LamaWineryServer or {}
 
+-- Vše je nastavené na jednom místě: Config.Webhooks v config.lua
+-- Kategorie: Placer, Production, Aging, Sales
 function LamaWineryServer.SendWebhook(category, title, description, color)
-    if not Config.Webhooks or not Config.Webhooks.Enabled then return end
-    local url = Config.Webhooks[category]
-    if not url or url == '' or url:find('YOUR_WEBHOOK') then return end
+    local cfg = Config.Webhooks
+    if type(cfg) ~= 'table' or not cfg.Enabled then return end
+    local url = cfg[category]
+    if type(url) ~= 'string' then return end
+    url = url:gsub('%s+', '')
+    if url == '' or url:find('YOUR_WEBHOOK') then return end
 
     local embed = {
         {
