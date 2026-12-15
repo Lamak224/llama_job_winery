@@ -66,6 +66,18 @@ local function getOrInitStationState(placeId)
     return LamaWineryServer.StationStates[placeId]
 end
 
+-- Uloží stav stanice do DB (záznam pro place_id nemusí existovat – řeší ON DUPLICATE KEY UPDATE)
+local function saveStationState(placeId, st)
+    placeId = tonumber(placeId)
+    if not placeId or not st then return end
+    local dirt = math.max(0, math.min(100, math.floor(tonumber(st.dirt) or 0)))
+    local broken = st.broken and 1 or 0
+    MySQL.query.await(
+        'INSERT INTO lama_winery_station_state (place_id, dirt, broken) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE dirt = ?, broken = ?',
+        { placeId, dirt, broken, dirt, broken }
+    )
+end
+
 local function getStationStatusInfo(placeId)
     local st = getOrInitStationState(placeId)
     local threshold = (Config.StationWear and Config.StationWear.DirtyThreshold) or 50
@@ -115,6 +127,8 @@ local function applyStationWearOnUse(placeId)
         st.broken = true
     end
 
+    saveStationState(placeId, st)
+
     local info = getStationStatusInfo(placeId)
     TriggerClientEvent('lama_winery:stationStateUpdated', -1, tonumber(placeId), info)
     return info
@@ -156,8 +170,42 @@ local function decodeCoords(raw)
     return { x = 0.0, y = 0.0, z = 0.0, rx = 0.0, ry = 0.0, rz = 0.0 }
 end
 
+local function getMaxInteractDistance()
+    return tonumber(Config.MaxInteractDistance) or 4.0
+end
+
+local function findPlace(placeId, placeType)
+    placeId = tonumber(placeId)
+    if not placeId then return nil end
+    for _, p in ipairs(LamaWineryServer.Places) do
+        if p.id == placeId then
+            if placeType and p.place_type ~= placeType then return nil end
+            return p
+        end
+    end
+    return nil
+end
+
+local function isPlayerNearPlace(source, place, maxDist)
+    if not place or not place.coords then return false end
+    local ped = GetPlayerPed(source)
+    if not ped or ped == 0 then return false end
+    local pedCoords = GetEntityCoords(ped)
+    local dist = #(pedCoords - vec3(place.coords.x, place.coords.y, place.coords.z))
+    return dist <= (maxDist or getMaxInteractDistance())
+end
+
 local function loadAllPlaces()
     local rows = MySQL.query.await('SELECT * FROM lama_winery_places ORDER BY id ASC') or {}
+    local stateRows = MySQL.query.await('SELECT place_id, dirt, broken FROM lama_winery_station_state') or {}
+    local savedStates = {}
+    for _, s in ipairs(stateRows) do
+        savedStates[tonumber(s.place_id)] = {
+            dirt = math.max(0, math.min(100, tonumber(s.dirt) or 0)),
+            broken = tonumber(s.broken) == 1
+        }
+    end
+
     local list = {}
     local states = {}
     for _, r in ipairs(rows) do
@@ -166,7 +214,7 @@ local function loadAllPlaces()
         if r.place_type == 'station' and Config.StationTypes[r.subtype] then
             r.model = Config.StationTypes[r.subtype].prop
             r.placement_mode = 'spawn_prop'
-            states[r.id] = { dirt = 0, broken = false }
+            states[r.id] = savedStates[r.id] or { dirt = 0, broken = false }
         elseif r.place_type == 'bush' and r.placement_mode == 'target_only' then
             r.model = nil
         end
@@ -179,8 +227,56 @@ local function loadAllPlaces()
     LamaWineryServer.StationStates = states
 end
 
+local function logStartup(msg)
+    print(('[llama_winery] %s'):format(msg))
+end
+
+-- Kontrola při startu resource: předměty v ox_inventory, job winery a účet society_winery
+local function runStartupChecks()
+    local okItems, items = pcall(function()
+        return exports.ox_inventory:Items()
+    end)
+    if okItems and type(items) == 'table' then
+        local missing = {}
+        local total = 0
+        for name in pairs(Config.ItemsDefinition or {}) do
+            total = total + 1
+            if not items[name] then
+                missing[#missing + 1] = name
+            end
+        end
+        if #missing > 0 then
+            table.sort(missing)
+            logStartup(('Chybí %d z %d předmětů v ox_inventory: %s'):format(#missing, total, table.concat(missing, ', ')))
+            logStartup('Doplň je do ox_inventory/data/items.lua podle souboru items_install.lua.')
+        else
+            logStartup(('Kontrola předmětů OK: všech %d předmětů je v ox_inventory.'):format(total))
+        end
+    else
+        logStartup('Varování: nepodařilo se načíst předměty z ox_inventory (exports.ox_inventory:Items()).')
+    end
+
+    local okJob, jobRow = pcall(MySQL.scalar.await, 'SELECT name FROM jobs WHERE name = ?', { 'winery' })
+    if not okJob then
+        logStartup("Nepodařilo se ověřit job 'winery' (tabulka jobs neexistuje?). Spusť sql/lama_winery.sql.")
+    elseif not jobRow then
+        logStartup("Chybí job 'winery' v tabulce jobs. Spusť sql/lama_winery.sql.")
+    end
+
+    if Config.Society and Config.Society.Enabled then
+        local accountName = Config.Society.AccountName or 'society_winery'
+        local okAcc, accRow = pcall(MySQL.scalar.await, 'SELECT name FROM addon_account WHERE name = ?', { accountName })
+        if not okAcc then
+            logStartup(("Nepodařilo se ověřit účet '%s' (tabulka addon_account neexistuje?). Spusť sql/lama_winery.sql."):format(accountName))
+        elseif not accRow then
+            logStartup(("Chybí firemní účet '%s' v tabulce addon_account. Spusť sql/lama_winery.sql."):format(accountName))
+        end
+    end
+end
+
 MySQL.ready(function()
     loadAllPlaces()
+    runStartupChecks()
 end)
 
 lib.callback.register('lama_winery:getInitialData', function(source)
@@ -211,12 +307,17 @@ lib.callback.register('lama_winery:cleanStation', function(source, placeId)
     if not xPlayer then return false, 'Hráč nenalezen.' end
 
     placeId = tonumber(placeId)
+    local place = findPlace(placeId, 'station')
+    if not place then return false, 'Stanice neexistuje.' end
+    if not isPlayerNearPlace(source, place) then return false, 'Jsi příliš daleko.' end
+
     local st = getOrInitStationState(placeId)
     if st.broken then
         return false, 'Stanice je zničená — nejprve ji musíš opravit.'
     end
 
     st.dirt = 0
+    saveStationState(placeId, st)
     local info = getStationStatusInfo(placeId)
     TriggerClientEvent('lama_winery:stationStateUpdated', -1, placeId, info)
 
@@ -232,6 +333,10 @@ lib.callback.register('lama_winery:repairStation', function(source, placeId)
     if not xPlayer then return false, 'Hráč nenalezen.' end
 
     placeId = tonumber(placeId)
+    local place = findPlace(placeId, 'station')
+    if not place then return false, 'Stanice neexistuje.' end
+    if not isPlayerNearPlace(source, place) then return false, 'Jsi příliš daleko.' end
+
     local st = getOrInitStationState(placeId)
     if not st.broken then
         return false, 'Tato stanice není zničená.'
@@ -256,6 +361,7 @@ lib.callback.register('lama_winery:repairStation', function(source, placeId)
 
     st.broken = false
     st.dirt = 0
+    saveStationState(placeId, st)
     local info = getStationStatusInfo(placeId)
     TriggerClientEvent('lama_winery:stationStateUpdated', -1, placeId, info)
 
@@ -385,6 +491,7 @@ lib.callback.register('lama_winery:deletePlace', function(source, placeId)
     end
 
     MySQL.query.await('DELETE FROM lama_winery_places WHERE id = ?', { placeId })
+    MySQL.query.await('DELETE FROM lama_winery_station_state WHERE place_id = ?', { placeId })
     table.remove(LamaWineryServer.Places, idx)
     LamaWineryServer.BushCooldowns[placeId] = nil
     LamaWineryServer.StationStates[placeId] = nil
@@ -420,10 +527,8 @@ lib.callback.register('lama_winery:harvestBush', function(source, placeId)
     local bushCfg = Config.BushTypes[place.subtype]
     if not bushCfg then return false, 'Neplatná odrůda keře.' end
 
-    local pedCoords = GetEntityCoords(GetPlayerPed(source))
-    local dist = #(pedCoords - vec3(place.coords.x, place.coords.y, place.coords.z))
-    if dist > 6.0 then
-        return false, 'Jsi příliš daleko od keře.'
+    if not isPlayerNearPlace(source, place) then
+        return false, 'Jsi příliš daleko.'
     end
 
     local now = os.time()
@@ -494,7 +599,7 @@ local function findRecipe(recipeId)
     return nil
 end
 
-lib.callback.register('lama_winery:craftRecipe', function(source, placeId, recipeId, skillSuccess)
+lib.callback.register('lama_winery:craftRecipe', function(source, placeId, recipeId)
     local xPlayer = ESX.GetPlayerFromId(source)
     if not xPlayer then return false, 'Hráč nenalezen.' end
 
@@ -502,8 +607,22 @@ lib.callback.register('lama_winery:craftRecipe', function(source, placeId, recip
     local recipe = findRecipe(recipeId)
     if not recipe then return false, 'Receptura neexistuje.' end
 
+    local place = findPlace(placeId, 'station')
+    if not place then return false, 'Stanice neexistuje.' end
+    if not isPlayerNearPlace(source, place) then return false, 'Jsi příliš daleko.' end
+
     if Config.Society.RequireJobForProduction and not isWineryJob(xPlayer) then
         return false, 'K výrobě potřebuješ job vinaře.'
+    end
+
+    -- Výsledek skillchecku rozhoduje server, klient jeho výsledek neposílá
+    local skillSuccess = true
+    if recipe.skillcheck then
+        local skillCfg = Config.CraftSkillcheck or {}
+        if skillCfg.Enabled ~= false then
+            local chance = math.max(0, math.min(100, tonumber(skillCfg.SuccessChance) or 75))
+            skillSuccess = math.random(1, 100) <= chance
+        end
     end
 
     local statusBefore = getStationStatusInfo(placeId)
@@ -529,7 +648,7 @@ lib.callback.register('lama_winery:craftRecipe', function(source, placeId, recip
     local statusAfter = applyStationWearOnUse(placeId)
     local extraFail = statusBefore.isDirty and (math.random(1, 100) <= (Config.StationWear.DirtyExtraFailChance or 15))
 
-    if (recipe.skillcheck and skillSuccess == false or extraFail) and recipe.failOutput then
+    if ((recipe.skillcheck and skillSuccess == false) or extraFail) and recipe.failOutput then
         exports.ox_inventory:AddItem(source, recipe.failOutput.item, recipe.failOutput.amount)
         local extraMsg = statusAfter.broken and ' Stanice se navíc při práci zničila!' or ''
         return true, ('Při zpracování se něco nepovedlo — vznikl vinný ocet.%s'):format(extraMsg)
@@ -622,6 +741,11 @@ local function buildPlaceAgingSummary(placeId, now)
 end
 
 lib.callback.register('lama_winery:getStationHudInfo', function(source, placeId)
+    placeId = tonumber(placeId)
+    local place = findPlace(placeId, 'station')
+    if not place then return false, 'Stanice neexistuje.' end
+    if not isPlayerNearPlace(source, place) then return false, 'Jsi příliš daleko.' end
+
     local now = os.time()
     local summary = buildPlaceAgingSummary(placeId, now)
     local statusInfo = getStationStatusInfo(placeId)
@@ -633,6 +757,10 @@ end)
 
 lib.callback.register('lama_winery:getAgingBatches', function(source, placeId)
     placeId = tonumber(placeId)
+    local place = findPlace(placeId, 'station')
+    if not place then return false, 'Stanice neexistuje.' end
+    if not isPlayerNearPlace(source, place) then return false, 'Jsi příliš daleko.' end
+
     local now = os.time()
     local rows = MySQL.query.await(
         'SELECT * FROM lama_winery_aging WHERE place_id = ? AND collected = 0 ORDER BY id ASC',
@@ -664,6 +792,10 @@ lib.callback.register('lama_winery:depositAgingBatch', function(source, placeId,
     if not xPlayer then return false, 'Hráč nenalezen.' end
 
     placeId = tonumber(placeId)
+    local place = findPlace(placeId, 'station')
+    if not place then return false, 'Stanice neexistuje.' end
+    if not isPlayerNearPlace(source, place) then return false, 'Jsi příliš daleko.' end
+
     local statusBefore = getStationStatusInfo(placeId)
     if statusBefore.broken then
         return false, 'Zrací sud je zničený — nejprve ho musíš opravit.'
@@ -750,6 +882,18 @@ lib.callback.register('lama_winery:collectAgingBatch', function(source, batchId)
     )
     if not row then
         return false, 'Tato várka už byla vyzvednuta nebo neexistuje.'
+    end
+
+    local place = findPlace(row.place_id, 'station')
+    if not place then
+        return false, 'Stanice neexistuje.'
+    end
+    if not isPlayerNearPlace(source, place) then
+        return false, 'Jsi příliš daleko.'
+    end
+
+    if row.owner_identifier ~= xPlayer.getIdentifier() and not isWineryJob(xPlayer) then
+        return false, 'Tato várka není tvoje.'
     end
 
     local now = os.time()
@@ -848,29 +992,38 @@ lib.callback.register('lama_winery:sellWine', function(source, itemName, amount,
         multiplier = multiplier + 0.10
     end
 
+    table.sort(slots, function(a, b)
+        return (tonumber(a.slot) or 0) < (tonumber(b.slot) or 0)
+    end)
+
     local remaining = amount
+    local totalRemoved = 0
     local totalEarned = 0
 
     for _, s in ipairs(slots) do
         if remaining <= 0 then break end
-        local take = math.min(remaining, s.count or 0)
-        if take > 0 then
-            local stageMult = 1.0
-            local stageKey = s.metadata and s.metadata.aging_stage
-            if stageKey then
-                for _, st in ipairs(Config.Aging.Stages) do
-                    if st.label == stageKey or st.key == stageKey then
-                        stageMult = st.priceMultiplier or 1.0
-                        break
+        local take = math.min(remaining, tonumber(s.count) or 0)
+        if take > 0 and s.slot then
+            -- Odebere přesně tento slot, aby cena odpovídala skutečně odebraným kusům
+            if exports.ox_inventory:RemoveItem(source, itemName, take, nil, s.slot) then
+                local stageMult = 1.0
+                local stageKey = s.metadata and s.metadata.aging_stage
+                if stageKey then
+                    for _, st in ipairs(Config.Aging.Stages) do
+                        if st.label == stageKey or st.key == stageKey then
+                            stageMult = st.priceMultiplier or 1.0
+                            break
+                        end
                     end
                 end
+                totalEarned = totalEarned + math.floor(baseUnitPrice * multiplier * stageMult * take)
+                totalRemoved = totalRemoved + take
+                remaining = remaining - take
             end
-            totalEarned = totalEarned + math.floor(baseUnitPrice * multiplier * stageMult * take)
-            remaining = remaining - take
         end
     end
 
-    if not exports.ox_inventory:RemoveItem(source, itemName, amount) then
+    if totalRemoved <= 0 then
         return false, 'Nepodařilo se odebrat položky.'
     end
 
@@ -892,10 +1045,10 @@ lib.callback.register('lama_winery:sellWine', function(source, itemName, amount,
         'Sales',
         isDelivery and 'Rozvoz zakázky vinařství' or 'Výkup vína',
         ('**%s** prodal %dx **%s** za **$%d** (firma: $%d).'):format(
-            xPlayer.getName(), amount, def and def.label or itemName, playerCut, societyCut
+            xPlayer.getName(), totalRemoved, def and def.label or itemName, playerCut, societyCut
         ),
         3447003
     )
 
-    return true, ('Prodal jsi %dx %s za $%d.'):format(amount, def and def.label or itemName, playerCut)
+    return true, ('Prodal jsi %dx %s za $%d.'):format(totalRemoved, def and def.label or itemName, playerCut)
 end)
