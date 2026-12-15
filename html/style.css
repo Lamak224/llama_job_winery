@@ -1,0 +1,123 @@
+* {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    font-family: 'Segoe UI', Roboto, Arial, sans-serif;
+}
+
+body {
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: transparent;
+    pointer-events: none;
+}
+
+.winery-card {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -100%);
+    min-width: 230px;
+    max-width: 320px;
+    padding: 10px 13px;
+    border-radius: 9px;
+    background: rgba(15, 17, 22, 0.9);
+    border: 1px solid rgba(201, 162, 77, 0.38);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
+    color: #f3f4f6;
+    backdrop-filter: blur(5px);
+    will-change: left, top, transform;
+}
+
+.winery-card.hidden {
+    display: none;
+}
+
+.card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+}
+
+.badge {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(139, 38, 66, 0.45);
+    color: #f8b4c4;
+    border: 1px solid rgba(248, 180, 196, 0.25);
+}
+
+.badge.station {
+    background: rgba(201, 162, 77, 0.22);
+    color: #f5d68a;
+    border-color: rgba(245, 214, 138, 0.3);
+}
+
+.card-id {
+    font-size: 11px;
+    color: #9ca3af;
+}
+
+.card-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: #ffffff;
+    line-height: 1.2;
+}
+
+.card-subtitle {
+    font-size: 11px;
+    color: #cbd5e1;
+    margin-top: 2px;
+    margin-bottom: 6px;
+}
+
+.card-subtitle:empty {
+    display: none;
+    margin-bottom: 0;
+}
+
+.card-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    border-top: 1px solid rgba(255, 255, 255, 0.09);
+    padding-top: 6px;
+}
+
+.info-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+}
+
+.info-label {
+    color: #9ca3af;
+}
+
+.info-value {
+    font-weight: 600;
+    color: #f9fafb;
+    text-align: right;
+}
+
+.status-ready {
+    color: #4ade80;
+}
+
+.status-cooldown,
+.status-dirty {
+    color: #fbbf24;
+}
+
+.status-broken {
+    color: #f87171;
+}
