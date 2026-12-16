@@ -68,7 +68,7 @@ Config.MainBlip = {
 Config.VendorNPC = {
     Enabled = true,
     Model = 'cs_old_man2',
-    Coords = vec4(-1874.20, 2058.80, 140.98, 295.0),
+    Coords = vector4(-1903.3615, 2043.1288, 140.7404, 129.5030),
     Label = 'Dodavatel & Výkupčí vína',
     ShopItems = {
         { name = 'wine_yeast', label = 'Vinařské kvasnice', price = 150 },
@@ -101,10 +101,10 @@ Config.Delivery = {
 }
 
 Config.BushProps = {
-    { label = 'Réva / Třtina (varianta 1)', model = 'prop_plant_cane_01a' },
-    { label = 'Réva / Třtina (varianta 2)', model = 'prop_plant_cane_02a' },
-    { label = 'Kapradí / Keř (varianta 3)', model = 'prop_plant_fern_02a' },
-    { label = 'Střední keř (varianta 4)', model = 'prop_bush_med_01' }
+    { label = 'varianta 1', model = 'prop_bush_neat_08' },
+    { label = 'varianta 2', model = 'prop_bush_ivy_01_top' },
+    { label = 'varianta 3', model = 'prop_bush_ivy_02_1m' },
+    { label = 'varianta 4', model = 'prop_bush_ivy_01_2m' }
 }
 
 Config.BushTypes = {
@@ -170,7 +170,7 @@ Config.BushTypes = {
 Config.StationTypes = {
     press = {
         label = 'Lis na hrozny',
-        prop = 'prop_barrel_02a',
+        prop = 'bkr_prop_coke_press_01aa',
         targetLabel = 'Lisovat hrozny / mošt',
         icon = 'fa-solid fa-wine-bottle',
         distance = 2.5
@@ -184,7 +184,7 @@ Config.StationTypes = {
     },
     bottle = {
         label = 'Lahvovací & míchací stůl',
-        prop = 'prop_venice_crate_01',
+        prop = 'bkr_prop_coke_press_01b',
         targetLabel = 'Zpracovat / Lahvovat víno',
         icon = 'fa-solid fa-champagne-glasses',
         distance = 2.5
